@@ -124,7 +124,7 @@ interface AppState {
   selectedKey: string | null
   matchUuid: string | null
   matchPromptIndex: number | null
-  selectedHistory: string[]
+  selectionKeys: string[]
   archived: string[]
   focusedProjectKey: string | null
   expandedProjectKeys: string[]
@@ -170,10 +170,10 @@ interface AppState {
     showRecord?: boolean
   ) => void
   closeRecordTab: () => void
-  toggleHistorySelection: (key: string) => void
+  toggleSelection: (key: string) => void
   toggleSessionArchive: (id: string) => void
-  setHistorySelection: (keys: string[]) => void
-  clearHistorySelection: () => void
+  setSelection: (keys: string[]) => void
+  clearSelection: () => void
   setQuery: (query: string) => void
   setSearch: (search: SearchResponse | null) => void
   setSearching: (searching: boolean) => void
@@ -222,7 +222,7 @@ function terminalNavigation(state: AppState, terminal: TerminalSession, changeVi
     sessionListCollapsed: false,
     followActiveTerminal: true,
     detail: same ? state.detail : null, historyDetail: same ? state.historyDetail : null,
-    matchUuid: null, matchPromptIndex: null, selectedHistory: [],
+    matchUuid: null, matchPromptIndex: null, selectionKeys: [],
     query: '', search: null, searching: false,
     recordTabVisible: Boolean(context.sessionKey) && state.recordTabVisible,
     ...((changeView || !visible) ? {
@@ -240,7 +240,7 @@ function viewNavigation(state: AppState, view: View): Partial<AppState> {
     selectedKey: keepSelection ? state.selectedKey : null,
     detail: keepSelection ? state.detail : null,
     historyDetail: keepSelection ? state.historyDetail : null,
-    matchUuid: null, matchPromptIndex: null, selectedHistory: [],
+    matchUuid: null, matchPromptIndex: null, selectionKeys: [],
     focusedProjectKey: projectKey ?? (keepSelection ? selected?.projectKey ?? null : null),
     expandedProjectKeys: expandedProjects(state.expandedProjectKeys, projectKey),
     followActiveTerminal: false,
@@ -266,7 +266,7 @@ export const useStore = create<AppState>()((set) => ({
   selectedKey: null,
   matchUuid: null,
   matchPromptIndex: null,
-  selectedHistory: [],
+  selectionKeys: [],
   archived: loadArchived(),
   focusedProjectKey: null,
   expandedProjectKeys: storedProjects(),
@@ -311,10 +311,8 @@ export const useStore = create<AppState>()((set) => ({
         ...navigation,
         snapshot,
         query: state.query, search: state.search, searching: state.searching,
-        selectedHistory: state.selectedHistory.filter((key) =>
-          snapshot.sessions.some(
-            (session) => session.key === key && session.source === 'history'
-          )
+        selectionKeys: state.selectionKeys.filter((key) =>
+          snapshot.sessions.some((session) => session.key === key)
         )
       }
     }),
@@ -372,21 +370,21 @@ export const useStore = create<AppState>()((set) => ({
       const terminal = state.terminals.find((tab) => tab.key === activeTab)
       return { ...(terminal ? terminalNavigation(state, terminal) : {}), recordTabVisible: false, activeTab }
     }),
-  toggleHistorySelection: (key) =>
+  toggleSelection: (key) =>
     set((state) => ({
-      selectedHistory: state.selectedHistory.includes(key)
-        ? state.selectedHistory.filter((item) => item !== key)
-        : [...state.selectedHistory, key]
+      selectionKeys: state.selectionKeys.includes(key)
+        ? state.selectionKeys.filter((item) => item !== key)
+        : [...state.selectionKeys, key]
     })),
-  setHistorySelection: (keys) =>
-    set({ selectedHistory: [...new Set(keys)] }),
+  setSelection: (keys) =>
+    set({ selectionKeys: [...new Set(keys)] }),
   toggleSessionArchive: (id) =>
     set((state) => {
       const archived = toggleArchived(state.archived, id)
       saveArchived(archived)
       return { archived }
     }),
-  clearHistorySelection: () => set({ selectedHistory: [] }),
+  clearSelection: () => set({ selectionKeys: [] }),
   setQuery: (query) =>
     set((state) => ({
       query,

@@ -22,7 +22,8 @@ const MODES = new Set<TerminalPermissionMode>([
   'auto',
   'acceptEdits',
   'plan',
-  'dontAsk'
+  'dontAsk',
+  'bypassPermissions'
 ])
 
 function boundedString(value: unknown, max: number): string | null {

@@ -135,6 +135,21 @@ describe('ConfigStore', () => {
     expect(settings.sessionClickAction).toBe('continue')
   })
 
+  it('normalizes and persists Claude launch environment variables', async () => {
+    const { config } = await store()
+    const settings = await config.updateSettings({
+      claudeEnv: {
+        CLAUDE_CODE_AUTO_MODE_SERVER: '0',
+        'BAD KEY': 'x',
+        NUM: 1 as never
+      }
+    })
+    expect(settings.claudeEnv).toEqual({ CLAUDE_CODE_AUTO_MODE_SERVER: '0' })
+    await expect(config.readSettings()).resolves.toMatchObject({
+      claudeEnv: { CLAUDE_CODE_AUTO_MODE_SERVER: '0' }
+    })
+  })
+
   it('defaults desktop notifications on and persists an opt-out', async () => {
     const { config } = await store()
     expect((await config.readSettings()).desktopNotifications).toBe(true)

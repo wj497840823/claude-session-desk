@@ -10,6 +10,7 @@ import type {
   EventDispatchResult,
   ExternalEvent,
   ScheduledTask,
+  ScheduledTaskActiveRun,
   ScheduledTaskAsk,
   ScheduledTaskInboxItem,
   ScheduledTaskInput,
@@ -49,11 +50,17 @@ const GRACE_MS = 5 * 60_000
 const MAX_RUNS = 20
 const MAX_LOG_BYTES = 4 * 1024 * 1024
 const MAX_TAIL = 8_000
-const TASK_TIMEOUT_MS = 30 * 60_000
+const DEFAULT_TIMEOUT_MINUTES = 60
+const MIN_TIMEOUT_MINUTES = 5
+const MAX_TIMEOUT_MINUTES = 180
+const TASK_TIMEOUT_MS = DEFAULT_TIMEOUT_MINUTES * 60_000
 const KILL_GRACE_MS = 5_000
 const END_STREAM_TIMEOUT_MS = 5_000
-const RETRY_BASE_MS = 5 * 60_000
-const RETRY_MAX_MS = 60 * 60_000
+const DEFAULT_RETRY_MINUTES = 5
+const MIN_RETRY_MINUTES = 1
+const MAX_RETRY_MINUTES = 60
+const DEFAULT_MAX_RETRIES = 2
+const MAX_MAX_RETRIES = 10
 const RETRY_NOTIFY_AT = 3
 const RETRY_GIVE_UP_AT = 10
 const INBOX_TTL_MS = 7 * 24 * 60 * 60_000
@@ -63,6 +70,27 @@ const LIMIT_FALLBACK_MS = 60 * 60_000
 const LIMIT_MAX_MS = 8 * 24 * 60 * 60_000
 const SKIP_MAX_ITEMS = 100
 const ASK_INSTRUCTION = ' 如果你需要我拍板，请在最后一条回复末尾用三个反引号加 claudeview 开始一个代码块，下一行写形如 {"ask":{"title":"问题标题","text":"补充说明","options":["选项 1","选项 2"]}} 的 JSON，再用三个反引号结束，然后结束本轮。我会在应用内回答并用 --resume 接回本会话继续。没有需要拍板的事就不要附这个代码块。'
+
+const DEFAULT_AUTO_ANSWER_LIMIT = 3
+const MAX_AUTO_ANSWER_LIMIT = 20
+
+function autoAnswerFor(ask: { title: string; options: string[] }): { prompt: string; label: string } {
+  if (ask.options.length > 0) {
+    const chosen = ask.options.find((option) => option.includes('推荐')) ?? ask.options[0]
+    return {
+      label: chosen,
+      prompt:
+        `无人值守自动回答了你的问题「${ask.title}」：${chosen}。` +
+        '请基于这个回答继续完成原来的任务；如果任务已经完成，请简要说明结果。'
+    }
+  }
+  return {
+    label: '按推荐自行继续',
+    prompt:
+      `无人值守模式：用户不在线。请针对问题「${ask.title}」按你推荐的方案继续；` +
+      '没有明确推荐时自行选择最合理的一项，不要再等待确认。'
+  }
+}
 
 interface StoredTask extends ScheduledTask {
   runs: ScheduledTaskRun[]
@@ -88,7 +116,9 @@ export interface ScheduledTaskServiceOptions {
   isSessionActive?: (sessionId: string) => boolean
   now?: () => number
   tickMs?: number
+  timeoutMs?: number
   retryBaseMs?: number
+  /** @deprecated 旧版指数退避的最大间隔；保留以兼容测试。 */
   retryMaxMs?: number
   retryNotifyAt?: number
   retryGiveUpAt?: number
@@ -131,13 +161,18 @@ function errorMessage(error: unknown): string {
 }
 
 /** Delay before the next attempt, using the attempt that just failed. */
-export function retryDelayMs(
-  attempt: number,
-  base = RETRY_BASE_MS,
-  max = RETRY_MAX_MS
-): number {
-  const exponent = Math.max(0, Math.min(20, Math.floor(attempt) - 1))
-  return Math.min(max, base * 2 ** exponent)
+export function retryDelayMs(minutes: number): number {
+  return Math.max(1, Math.floor(minutes)) * 60_000
+}
+
+export function taskTimeoutMs(timeoutMinutes?: number): number {
+  return (timeoutMinutes ?? DEFAULT_TIMEOUT_MINUTES) * 60_000
+}
+
+function storedMinutes(value: unknown, min: number, max: number, fallback: number): number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
+    ? value
+    : fallback
 }
 
 export function shouldRetry(
@@ -326,10 +361,10 @@ export class ScheduledTaskService {
   private readonly isSessionActive?: (sessionId: string) => boolean
   private readonly now: () => number
   private readonly tickMs: number
-  private readonly retryBaseMs: number
-  private readonly retryMaxMs: number
+  private readonly timeoutOverrideMs: number | null
+  private readonly retryBaseOverride: number | null
   private readonly retryNotifyAt: number
-  private readonly retryGiveUpAt: number
+  private readonly retryGiveUpOverride: number | null
   private hookRelay: HookRelayLike | null
   private approvalBroker: ApprovalBroker | null
   private tasks = new Map<string, StoredTask>()
@@ -342,6 +377,9 @@ export class ScheduledTaskService {
   private claudeLimitedUntil: number | null = null
   private limitNotifiedUntil: number | null = null
   private readonly runningSessionIds = new Map<string, string>()
+  private readonly autoAnswerStreak = new Map<string, number>()
+  private readonly activeRuns = new Map<string, { id: string; startedAt: number; logPath: string }>()
+  private claudeEnv: Record<string, string> = {}
   private timer: ReturnType<typeof setInterval> | null = null
   private saveQueue: Promise<void> = Promise.resolve()
 
@@ -356,10 +394,10 @@ export class ScheduledTaskService {
     this.isSessionActive = options.isSessionActive
     this.now = options.now ?? Date.now
     this.tickMs = options.tickMs ?? TICK_MS
-    this.retryBaseMs = options.retryBaseMs ?? RETRY_BASE_MS
-    this.retryMaxMs = options.retryMaxMs ?? RETRY_MAX_MS
+    this.timeoutOverrideMs = options.timeoutMs ?? null
+    this.retryBaseOverride = options.retryBaseMs ?? null
     this.retryNotifyAt = options.retryNotifyAt ?? RETRY_NOTIFY_AT
-    this.retryGiveUpAt = options.retryGiveUpAt ?? RETRY_GIVE_UP_AT
+    this.retryGiveUpOverride = options.retryGiveUpAt ?? null
     this.hookRelay = options.hookRelay ?? null
     this.approvalBroker = options.approvalBroker ?? null
   }
@@ -370,6 +408,10 @@ export class ScheduledTaskService {
 
   setApprovalBroker(broker: ApprovalBroker | null): void {
     this.approvalBroker = broker
+  }
+
+  setClaudeEnv(env: Record<string, string>): void {
+    this.claudeEnv = { ...env }
   }
 
   async initialize(): Promise<void> {
@@ -437,6 +479,10 @@ export class ScheduledTaskService {
     const latest = this.tasks.get(id)
     if (!latest) throw new Error('定时任务不存在')
     if (latest !== current) throw new Error('任务已被修改，请重新打开后再保存')
+    if (current.autoApprove !== normalized.autoApprove ||
+      current.autoAnswerLimit !== normalized.autoAnswerLimit) {
+      this.autoAnswerStreak.delete(id)
+    }
     if (this.busy(id)) throw new Error('任务正在运行，请等待结束后再修改')
     const now = this.now()
     const next = computeNextRun(normalized.schedule, now, current.lastRun?.startedAt)
@@ -477,6 +523,7 @@ export class ScheduledTaskService {
       }
     }
     if (!this.tasks.delete(id)) throw new Error('定时任务不存在')
+    this.autoAnswerStreak.delete(id)
     this.skips = this.skips.filter((item) => item.taskId !== id)
     await this.saveSkips().catch(() => undefined)
     await rm(join(this.logRoot, id), { recursive: true, force: true }).catch(() => undefined)
@@ -633,6 +680,42 @@ export class ScheduledTaskService {
     return { ok: true }
   }
 
+  /**
+   * Starts the queued retry immediately, resuming the failed run's session and
+   * clearing any pause. The manual retry still consumes one retry attempt.
+   */
+  async retryNow(id: string): Promise<ActionResult> {
+    const task = this.tasks.get(id)
+    if (!task) return { ok: false, message: '定时任务不存在' }
+    if (this.busy(id)) return { ok: false, message: '任务正在运行' }
+    if (task.pendingAsk) {
+      return { ok: false, message: '任务正在等待回答，请先在待处理中回答' }
+    }
+    const retry = task.retry
+    if (!retry) return { ok: false, message: '当前没有待重试的运行' }
+    const sessionId = retry.sessionId
+    if (sessionId && this.isSessionActive?.(sessionId)) {
+      return { ok: false, message: '该会话正在终端中打开，请关闭该对话标签后再重试' }
+    }
+    if (sessionId && this.isSessionRunning(sessionId, id)) {
+      return { ok: false, message: '该会话正在被另一个定时任务使用，请稍后再试' }
+    }
+    task.retry = undefined
+    // Recompute the next occurrence from this run instead of keeping the old
+    // queued retry time (which may be far in the future after a pause).
+    task.nextRun = undefined
+    delete task.pausedUntil
+    delete task.pauseReason
+    task.updatedAt = this.now()
+    await this.save()
+    this.emitChange()
+    void this.startRun(task, true, false, {
+      ...(sessionId ? { sessionId } : {}),
+      attempt: retry.attempt
+    }).catch(() => undefined)
+    return { ok: true, message: '已开始重试' }
+  }
+
   hasPendingAsk(id: string): boolean {
     return Boolean(this.tasks.get(id)?.pendingAsk)
   }
@@ -667,6 +750,7 @@ export class ScheduledTaskService {
     if (!ask.sessionId) return { ok: false, message: '无法续接原会话，请忽略本次提问' }
 
     delete task.pendingAsk
+    this.autoAnswerStreak.delete(id)
     task.updatedAt = this.now()
     await this.save()
     this.emitChange()
@@ -685,6 +769,7 @@ export class ScheduledTaskService {
     if (!task) return { ok: false, message: '定时任务不存在' }
     if (!task.pendingAsk) return { ok: false, message: '没有等待回答的问题' }
     delete task.pendingAsk
+    this.autoAnswerStreak.delete(id)
     task.updatedAt = this.now()
     await this.save()
     this.emitChange()
@@ -767,7 +852,7 @@ export class ScheduledTaskService {
     const cutoff = this.now() - INBOX_TTL_MS
     const items: ScheduledTaskInboxItem[] = []
     for (const task of this.tasks.values()) {
-      if (task.pendingAsk) continue
+      if (task.pendingAsk || this.busy(task.id)) continue
       const run = task.runs[0]
       if (!run || run.endedAt < cutoff) continue
       if (run.status !== 'success' && run.status !== 'failed' && run.status !== 'timeout') continue
@@ -881,6 +966,18 @@ export class ScheduledTaskService {
     })
   }
 
+  activeRun(id: string): ScheduledTaskActiveRun | null {
+    const active = this.activeRuns.get(id)
+    return active ? { id: active.id, startedAt: active.startedAt } : null
+  }
+
+  async readActiveLog(id: string): Promise<string> {
+    const active = this.activeRuns.get(id)
+    if (!active) return ''
+    const content = await readFile(active.logPath, 'utf8').catch(() => '')
+    return content.slice(-1_000_000)
+  }
+
   async readLog(id: string, runId: string): Promise<ScheduledTaskLog> {
     const task = this.tasks.get(id)
     const run = task?.runs.find((item) => item.id === runId)
@@ -902,6 +999,8 @@ export class ScheduledTaskService {
     this.running.clear()
     this.starting.clear()
     this.runningSessionIds.clear()
+    this.autoAnswerStreak.clear()
+    this.activeRuns.clear()
   }
 
   private publicTask(task: StoredTask): ScheduledTask {
@@ -941,6 +1040,16 @@ export class ScheduledTaskService {
           pauseReason: typeof task.pauseReason === 'string' && task.pauseReason
             ? task.pauseReason.slice(0, 200)
             : undefined,
+          autoApprove: task.autoApprove === true ? true : undefined,
+          autoAnswerLimit: task.autoApprove === true
+            ? (typeof task.autoAnswerLimit === 'number' && Number.isInteger(task.autoAnswerLimit) &&
+              task.autoAnswerLimit >= 1 && task.autoAnswerLimit <= MAX_AUTO_ANSWER_LIMIT
+              ? task.autoAnswerLimit
+              : DEFAULT_AUTO_ANSWER_LIMIT)
+            : undefined,
+          timeoutMinutes: storedMinutes(task.timeoutMinutes, MIN_TIMEOUT_MINUTES, MAX_TIMEOUT_MINUTES, DEFAULT_TIMEOUT_MINUTES),
+          retryMinutes: storedMinutes(task.retryMinutes, MIN_RETRY_MINUTES, MAX_RETRY_MINUTES, DEFAULT_RETRY_MINUTES),
+          maxRetries: storedMinutes(task.maxRetries, 0, MAX_MAX_RETRIES, DEFAULT_MAX_RETRIES),
           retry,
           runs: Array.isArray(runs) ? runs.slice(0, MAX_RUNS) : [],
           nextRun: retry?.at ?? (task.enabled ? task.nextRun : undefined)
@@ -991,6 +1100,34 @@ export class ScheduledTaskService {
       ? { ...input.schedule, weekdays: [...new Set(input.schedule.weekdays)].sort() }
       : input.schedule
     const trigger = await this.normalizeTrigger(input.trigger)
+    const autoApprove = input.autoApprove === true
+    const autoAnswerLimit = input.autoAnswerLimit
+    if (autoApprove && autoAnswerLimit !== undefined &&
+      (typeof autoAnswerLimit !== 'number' || !Number.isInteger(autoAnswerLimit) ||
+        autoAnswerLimit < 1 || autoAnswerLimit > MAX_AUTO_ANSWER_LIMIT)) {
+      throw new Error(`连续自动回答上限必须是 1–${MAX_AUTO_ANSWER_LIMIT} 的整数`)
+    }
+    const timeoutMinutes = input.timeoutMinutes
+    if (timeoutMinutes !== undefined &&
+      (typeof timeoutMinutes !== 'number' || !Number.isInteger(timeoutMinutes) ||
+        timeoutMinutes < MIN_TIMEOUT_MINUTES || timeoutMinutes > MAX_TIMEOUT_MINUTES)) {
+      throw new Error(`单轮超时必须是 ${MIN_TIMEOUT_MINUTES}–${MAX_TIMEOUT_MINUTES} 分钟的整数`)
+    }
+    const retryMinutes = input.retryMinutes
+    if (retryMinutes !== undefined &&
+      (typeof retryMinutes !== 'number' || !Number.isInteger(retryMinutes) ||
+        retryMinutes < MIN_RETRY_MINUTES || retryMinutes > MAX_RETRY_MINUTES)) {
+      throw new Error(`重试间隔必须是 ${MIN_RETRY_MINUTES}–${MAX_RETRY_MINUTES} 分钟的整数`)
+    }
+    const maxRetries = input.maxRetries
+    if (maxRetries !== undefined &&
+      (typeof maxRetries !== 'number' || !Number.isInteger(maxRetries) ||
+        maxRetries < 0 || maxRetries > MAX_MAX_RETRIES)) {
+      throw new Error(`最多重试次数必须是 0–${MAX_MAX_RETRIES} 的整数`)
+    }
+    const timeoutValue = timeoutMinutes ?? DEFAULT_TIMEOUT_MINUTES
+    const retryValue = retryMinutes ?? DEFAULT_RETRY_MINUTES
+    const maxRetriesValue = maxRetries ?? DEFAULT_MAX_RETRIES
 
     if (input.type === 'command') {
       const command = typeof input.command === 'string' ? input.command.trim() : ''
@@ -1008,6 +1145,11 @@ export class ScheduledTaskService {
         permissionMode: undefined,
         model: undefined,
         maxBudgetUsd: undefined,
+        autoApprove: undefined,
+        autoAnswerLimit: undefined,
+        timeoutMinutes: timeoutValue,
+        retryMinutes: retryValue,
+        maxRetries: maxRetriesValue,
         resumeSessionId: undefined
       }
     }
@@ -1049,6 +1191,11 @@ export class ScheduledTaskService {
       permissionMode: permissionMode as ScheduledTaskInput['permissionMode'],
       model: model || undefined,
       maxBudgetUsd,
+      autoApprove: autoApprove || undefined,
+      autoAnswerLimit: autoApprove ? (autoAnswerLimit ?? DEFAULT_AUTO_ANSWER_LIMIT) : undefined,
+      timeoutMinutes: timeoutValue,
+      retryMinutes: retryValue,
+      maxRetries: maxRetriesValue,
       sessionMode,
       command: undefined,
       resumeSessionId: sessionMode === 'new' ? undefined : resumeSessionId,
@@ -1159,7 +1306,8 @@ export class ScheduledTaskService {
           }
           continue
         }
-        if (task.retry.attempt > this.retryGiveUpAt) {
+        if (task.retry.attempt > (this.retryGiveUpOverride ??
+          ((task.maxRetries ?? DEFAULT_MAX_RETRIES) + 1))) {
           task.retry = undefined
           if (task.schedule.kind === 'once') {
             task.enabled = false
@@ -1202,10 +1350,10 @@ export class ScheduledTaskService {
     task: StoredTask,
     manual = false,
     retry = false,
-    overrides: { sessionId?: string; prompt?: string } = {}
+    overrides: { sessionId?: string; prompt?: string; attempt?: number } = {}
   ): Promise<void> {
     if (this.busy(task.id)) return
-    const attempt = retry ? Math.max(1, task.retry?.attempt ?? 1) : 1
+    const attempt = overrides.attempt ?? (retry ? Math.max(1, task.retry?.attempt ?? 1) : 1)
     const retrySessionId = retry ? task.retry?.sessionId : undefined
     delete task.retry
     this.starting.add(task.id)
@@ -1233,6 +1381,7 @@ export class ScheduledTaskService {
       }
     }
     let run: ScheduledTaskRun | null = null
+    let autoAnswer: { sessionId: string; prompt: string } | null = null
 
     try {
       await mkdir(logDirectory, { recursive: true })
@@ -1241,6 +1390,7 @@ export class ScheduledTaskService {
       // stuck in the starting state.
       stream.on('error', () => { logFailed = true })
       append(`[${new Date(startedAt).toLocaleString('zh-CN')}] ${task.name}\n`)
+      this.activeRuns.set(task.id, { id: runId, startedAt, logPath })
 
       const result = await this.execute(task, append, (runningChild) => {
         this.running.set(task.id, { child: runningChild, startedAt, done })
@@ -1281,14 +1431,31 @@ export class ScheduledTaskService {
         ? parseClaudeViewAsk(result.resultText)
         : null
       if (ask && result.sessionId) {
-        task.pendingAsk = {
-          runId,
-          sessionId: result.sessionId,
-          title: ask.title,
-          text: ask.text,
-          options: ask.options,
-          askedAt: endedAt
+        const limit = task.autoAnswerLimit ?? DEFAULT_AUTO_ANSWER_LIMIT
+        const streak = this.autoAnswerStreak.get(task.id) ?? 0
+        const paused = task.pausedUntil !== undefined && task.pausedUntil > endedAt
+        if (task.autoApprove && streak < limit && task.enabled && !paused) {
+          const answer = autoAnswerFor(ask)
+          autoAnswer = { sessionId: result.sessionId, prompt: answer.prompt }
+          this.autoAnswerStreak.set(task.id, streak + 1)
+          append(`\n[自动回答] ${ask.title} → ${answer.label}\n`)
+        } else {
+          task.pendingAsk = {
+            runId,
+            sessionId: result.sessionId,
+            title: ask.title,
+            text: ask.text,
+            options: ask.options,
+            askedAt: endedAt
+          }
+          if (task.autoApprove) {
+            append(streak >= limit
+              ? `\n[自动回答] 已达上限 ${limit} 次，等待人工回答\n`
+              : '\n[自动回答] 任务已暂停或停用，等待人工回答\n')
+          }
         }
+      } else {
+        this.autoAnswerStreak.delete(task.id)
       }
       const retryAt = this.scheduleRetry(task, status, attempt, endedAt, {
         started: result.started,
@@ -1351,6 +1518,7 @@ export class ScheduledTaskService {
     // callers such as remove() rely on the completion signal meaning cleanup
     // has finished, not merely that the child process exited.
     this.running.delete(task.id)
+    this.activeRuns.delete(task.id)
     this.runningSessionIds.delete(task.id)
     this.runDone.delete(task.id)
     // A cancel request that raced with the post-exit bookkeeping has nothing
@@ -1358,6 +1526,9 @@ export class ScheduledTaskService {
     this.cancelled.delete(task.id)
     resolveDone()
     this.emitChange()
+    if (autoAnswer && this.tasks.get(task.id) === task) {
+      void this.startRun(task, true, false, autoAnswer).catch(() => undefined)
+    }
     if (!run) return
     try {
       if (task.pendingAsk?.runId === run.id) {
@@ -1381,13 +1552,17 @@ export class ScheduledTaskService {
             )
           }
         } else if (run.status === 'success') {
-          const recovered = (run.attempt ?? 1) > 1
-          this.notify(
-            recovered ? `定时任务恢复：${task.name}` : `定时任务完成：${task.name}`,
-            recovered ? `第 ${run.attempt} 次尝试成功，用时 ${seconds} 秒` : `用时 ${seconds} 秒`
-          )
+          if (!autoAnswer) {
+            const recovered = (run.attempt ?? 1) > 1
+            this.notify(
+              recovered ? `定时任务恢复：${task.name}` : `定时任务完成：${task.name}`,
+              recovered ? `第 ${run.attempt} 次尝试成功，用时 ${seconds} 秒` : `用时 ${seconds} 秒`
+            )
+          }
         } else {
-          const stopped = (run.attempt ?? 1) >= this.retryGiveUpAt
+          const giveUpAt = this.retryGiveUpOverride ??
+            ((task.maxRetries ?? DEFAULT_MAX_RETRIES) + 1)
+          const stopped = (run.attempt ?? 1) >= giveUpAt
             ? '，已停止自动重试'
             : ''
           this.notify(
@@ -1443,10 +1618,14 @@ export class ScheduledTaskService {
       task.retry = retry
       return retry.at
     }
-    if (!shouldRetry(status, task.enabled, attempt, this.retryGiveUpAt)) return undefined
+    const giveUpAt = this.retryGiveUpOverride ??
+      ((task.maxRetries ?? DEFAULT_MAX_RETRIES) + 1)
+    if (!shouldRetry(status, task.enabled, attempt, giveUpAt)) return undefined
+    const delayMs = this.retryBaseOverride ??
+      retryDelayMs(task.retryMinutes ?? DEFAULT_RETRY_MINUTES)
     const retry: ScheduledTaskRetry = {
       attempt: attempt + 1,
-      at: endedAt + retryDelayMs(attempt, this.retryBaseMs, this.retryMaxMs),
+      at: endedAt + delayMs,
       ...(sessionId ? { sessionId } : {}),
       ...(manual ? { manual } : {}),
       reason: result.timedOut ? '运行超时' : `退出码 ${result.exitCode ?? '未知'}`
@@ -1558,9 +1737,10 @@ export class ScheduledTaskService {
     usage?: TokenUsage
     resultText?: string
   }> {
+    const timeoutMs = this.timeoutOverrideMs ?? taskTimeoutMs(task.timeoutMinutes)
     if (task.type === 'command') {
       const command = task.command ?? ''
-      return this.spawnAndCapture(command, [], task.projectPath, append, onChild, true, false)
+      return this.spawnAndCapture(command, [], task.projectPath, append, onChild, true, false, timeoutMs)
     }
 
     const prompt = `${options.promptOverride ?? task.prompt ?? ''}${ASK_INSTRUCTION}`
@@ -1608,6 +1788,11 @@ export class ScheduledTaskService {
           task.name
         )
         if (!input) return {}
+        if (task.autoApprove) {
+          const detail = input.toolInput ? `: ${input.toolInput.slice(0, 200)}` : ''
+          append(`\n[自动同意] ${input.toolName}${detail}\n`)
+          return permissionHookOutput('allow')
+        }
         const decision = await broker.request(input)
         return permissionHookOutput(decision)
       })
@@ -1627,7 +1812,9 @@ export class ScheduledTaskService {
       append,
       onChild,
       false,
-      true
+      true,
+      timeoutMs,
+      this.claudeEnv
     )
     return { ...result, sessionId }
   }
@@ -1639,7 +1826,9 @@ export class ScheduledTaskService {
     append: (chunk: string) => void,
     onChild: (child: ReturnType<typeof spawn>) => void,
     shell: boolean,
-    streamJson = false
+    streamJson = false,
+    timeoutMs = TASK_TIMEOUT_MS,
+    extraEnv?: Record<string, string>
   ): Promise<{
     exitCode: number | null
     timedOut: boolean
@@ -1655,7 +1844,7 @@ export class ScheduledTaskService {
       const streamLog = streamJson ? new ClaudeStreamLog(append) : null
       const child = spawn(file, args, {
         cwd,
-        env: terminalEnv(),
+        env: { ...terminalEnv(), ...extraEnv },
         windowsHide: true,
         shell,
         stdio: ['ignore', 'pipe', 'pipe']
@@ -1666,7 +1855,7 @@ export class ScheduledTaskService {
       const timer = setTimeout(() => {
         timedOut = true
         this.kill(child)
-      }, TASK_TIMEOUT_MS)
+      }, timeoutMs)
       const stdoutDecoder = new StringDecoder('utf8')
       const stderrDecoder = new StringDecoder('utf8')
       let settled = false

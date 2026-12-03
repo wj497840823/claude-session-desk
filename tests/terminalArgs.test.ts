@@ -19,6 +19,17 @@ describe('terminalArgs', () => {
     ).toEqual(['--resume', SID, '--permission-mode', 'manual'])
   })
 
+  it('accepts bypass permissions for unattended sessions', () => {
+    expect(buildClaudeTerminalArgs({ sessionId: SID, mode: 'bypassPermissions' }))
+      .toEqual(['--resume', SID, '--permission-mode', 'bypassPermissions'])
+    expect(normalizeTerminalOptions({
+      cwd: 'E:/demo',
+      mode: 'bypassPermissions',
+      cols: 80,
+      rows: 24
+    }).mode).toBe('bypassPermissions')
+  })
+
   it('builds a new follow-settings session without flags', () => {
     expect(buildClaudeTerminalArgs({ sessionId: null, mode: 'follow' })).toEqual([])
   })

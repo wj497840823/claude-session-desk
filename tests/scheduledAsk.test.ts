@@ -91,7 +91,10 @@ describe('scheduled task ask and resume', () => {
     const { project, service } = await fixture()
     const task = await createTask(project, service)
     await service.runNow(task.id)
-    await waitFor(() => service.hasPendingAsk(task.id))
+    await waitFor(() => {
+      const current = service.list().find((item) => item.id === task.id)
+      return Boolean(current?.pendingAsk) && !current?.running
+    })
     const renamed = await service.update(task.id, { ...task, name: '新名称' })
     expect(renamed.pendingAsk?.title).toBe('选哪个')
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   BarChart3,
   Clock,
@@ -8,6 +8,7 @@ import {
   Play,
   Plus,
   Power,
+  RefreshCw,
   RotateCcw,
   Square,
   Trash2,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react'
 import type {
   ScheduledTask,
+  ScheduledTaskActiveRun,
   ScheduledTaskInput,
   ScheduledTaskRun,
   ScheduleSpec,
@@ -34,6 +36,7 @@ const PERMISSION_OPTIONS: Array<{ value: TerminalPermissionMode; label: string }
   { value: 'auto', label: 'auto — 自动判断' },
   { value: 'acceptEdits', label: 'acceptEdits — 自动接受编辑' },
   { value: 'dontAsk', label: 'dontAsk — 不询问' },
+  { value: 'bypassPermissions', label: 'bypassPermissions — 跳过全部权限检查（危险）' },
   { value: 'follow', label: '跟随 Claude 设置' }
 ]
 
@@ -48,6 +51,11 @@ interface FormState {
   permissionMode: TerminalPermissionMode
   model: string
   maxBudgetUsd: string
+  autoApprove: boolean
+  autoAnswerLimit: string
+  timeoutMinutes: string
+  retryMinutes: string
+  maxRetries: string
   sessionMode: 'new' | 'resume' | 'existing'
   resumeSessionId: string
   enabled: boolean
@@ -91,6 +99,11 @@ function defaultForm(): FormState {
     permissionMode: 'plan',
     model: '',
     maxBudgetUsd: '',
+    autoApprove: false,
+    autoAnswerLimit: '3',
+    timeoutMinutes: '60',
+    retryMinutes: '5',
+    maxRetries: '2',
     sessionMode: 'new',
     resumeSessionId: '',
     enabled: true,
@@ -115,6 +128,11 @@ function formFromTask(task: ScheduledTask): FormState {
     permissionMode: task.permissionMode ?? 'plan',
     model: task.model ?? '',
     maxBudgetUsd: task.maxBudgetUsd === undefined ? '' : String(task.maxBudgetUsd),
+    autoApprove: task.autoApprove === true,
+    autoAnswerLimit: String(task.autoAnswerLimit ?? 3),
+    timeoutMinutes: String(task.timeoutMinutes ?? 60),
+    retryMinutes: String(task.retryMinutes ?? 5),
+    maxRetries: String(task.maxRetries ?? 2),
     sessionMode: task.sessionMode ?? 'new',
     resumeSessionId: task.resumeSessionId ?? '',
     enabled: task.enabled,
@@ -191,6 +209,8 @@ export default function ScheduledTasksDialog(): React.JSX.Element | null {
   const [confirmDelete, setConfirmDelete] = useState<ScheduledTask | null>(null)
   const [logsTask, setLogsTask] = useState<ScheduledTask | null>(null)
   const [runs, setRuns] = useState<ScheduledTaskRun[]>([])
+  const [activeRun, setActiveRun] = useState<ScheduledTaskActiveRun | null>(null)
+  const viewingActiveRef = useRef(false)
   const [logContent, setLogContent] = useState('')
   const [logLoading, setLogLoading] = useState(false)
   const [usage, setUsage] = useState<UsageSummary | null>(null)
@@ -246,6 +266,40 @@ export default function ScheduledTasksDialog(): React.JSX.Element | null {
     return task.sessionMode === 'resume' ? '→ 专用会话' : '→ 新建会话'
   }
 
+  useEffect(() => {
+    if (!open || mode !== 'logs' || !logsTask) return undefined
+    let stopped = false
+    const timer = setInterval(() => {
+      void (async () => {
+        try {
+          const active = await window.api.activeScheduledTaskRun(logsTask.id)
+          if (stopped) return
+          setActiveRun(active)
+          if (active && viewingActiveRef.current) {
+            const content = await window.api.readActiveScheduledTaskLog(logsTask.id)
+            if (!stopped) setLogContent(content)
+          } else if (!active && viewingActiveRef.current) {
+            // The run just finished: replace the live view with its stored record.
+            viewingActiveRef.current = false
+            const items = await window.api.listScheduledTaskRuns(logsTask.id)
+            if (stopped) return
+            setRuns(items)
+            if (items[0]) {
+              const log = await window.api.readScheduledTaskLog(logsTask.id, items[0].id)
+              if (!stopped) setLogContent(log.content)
+            }
+          }
+        } catch {
+          // A failed poll keeps the current content; the next tick retries.
+        }
+      })()
+    }, 2000)
+    return () => {
+      stopped = true
+      clearInterval(timer)
+    }
+  }, [open, mode, logsTask])
+
   if (!open) return null
 
   const startCreate = (): void => {
@@ -274,6 +328,18 @@ export default function ScheduledTasksDialog(): React.JSX.Element | null {
           : form.triggerKind === 'event'
             ? { kind: 'event' as const, type: form.triggerEventType.trim() }
             : { kind: 'file' as const, path: form.triggerPath.trim() }
+      const timeoutMinutes = Number(form.timeoutMinutes)
+      if (!Number.isInteger(timeoutMinutes) || timeoutMinutes < 5 || timeoutMinutes > 180) {
+        throw new Error('单轮超时必须是 5–180 分钟的整数')
+      }
+      const retryMinutes = Number(form.retryMinutes)
+      if (!Number.isInteger(retryMinutes) || retryMinutes < 1 || retryMinutes > 60) {
+        throw new Error('重试间隔必须是 1–60 分钟的整数')
+      }
+      const maxRetries = Number(form.maxRetries)
+      if (!Number.isInteger(maxRetries) || maxRetries < 0 || maxRetries > 10) {
+        throw new Error('最多重试次数必须是 0–10 的整数')
+      }
       const input: ScheduledTaskInput = {
         name: form.name.trim(),
         enabled: form.enabled,
@@ -281,12 +347,17 @@ export default function ScheduledTasksDialog(): React.JSX.Element | null {
         type: form.type,
         schedule,
         trigger,
+        timeoutMinutes,
+        retryMinutes,
+        maxRetries,
         ...(form.type === 'claude'
           ? {
               prompt: form.prompt,
               permissionMode: form.permissionMode,
               model: form.model.trim() || undefined,
               maxBudgetUsd: form.maxBudgetUsd.trim() ? Number(form.maxBudgetUsd) : undefined,
+              autoApprove: form.autoApprove || undefined,
+              autoAnswerLimit: form.autoApprove ? Number(form.autoAnswerLimit) : undefined,
               sessionMode: form.sessionMode,
               resumeSessionId: form.sessionMode === 'existing' ? form.resumeSessionId : undefined
             }
@@ -318,6 +389,20 @@ export default function ScheduledTasksDialog(): React.JSX.Element | null {
       const result = await window.api.runScheduledTask(task.id)
       if (!result.ok) showToast({ kind: 'error', message: result.message ?? '任务未能启动' })
       else showToast({ kind: 'success', message: `已开始运行：${task.name}` })
+      await load()
+    } catch (cause) {
+      showToast({ kind: 'error', message: String(cause) })
+    }
+  }
+
+  const retryTask = async (task: ScheduledTask): Promise<void> => {
+    try {
+      const result = await window.api.retryScheduledTask(task.id)
+      if (!result.ok) {
+        showToast({ kind: 'error', message: result.message ?? '无法重试' })
+        return
+      }
+      showToast({ kind: 'success', message: `已开始重试：${task.name}` })
       await load()
     } catch (cause) {
       showToast({ kind: 'error', message: String(cause) })
@@ -378,12 +463,21 @@ export default function ScheduledTasksDialog(): React.JSX.Element | null {
     setLogsTask(task)
     setMode('logs')
     setRuns([])
+    setActiveRun(null)
+    viewingActiveRef.current = false
     setLogContent('')
     setLogLoading(true)
     try {
-      const items = await window.api.listScheduledTaskRuns(task.id)
+      const [items, active] = await Promise.all([
+        window.api.listScheduledTaskRuns(task.id),
+        window.api.activeScheduledTaskRun(task.id)
+      ])
       setRuns(items)
-      if (items[0]) {
+      setActiveRun(active)
+      if (active) {
+        viewingActiveRef.current = true
+        setLogContent(await window.api.readActiveScheduledTaskLog(task.id))
+      } else if (items[0]) {
         const log = await window.api.readScheduledTaskLog(task.id, items[0].id)
         setLogContent(log.content)
       }
@@ -395,10 +489,23 @@ export default function ScheduledTasksDialog(): React.JSX.Element | null {
   }
 
   const showRun = async (task: ScheduledTask, run: ScheduledTaskRun): Promise<void> => {
+    viewingActiveRef.current = false
     setLogLoading(true)
     try {
       const log = await window.api.readScheduledTaskLog(task.id, run.id)
       setLogContent(log.content)
+    } catch (cause) {
+      setLogContent(`读取日志失败：${String(cause)}`)
+    } finally {
+      setLogLoading(false)
+    }
+  }
+
+  const showActiveRun = async (task: ScheduledTask): Promise<void> => {
+    viewingActiveRef.current = true
+    setLogLoading(true)
+    try {
+      setLogContent(await window.api.readActiveScheduledTaskLog(task.id))
     } catch (cause) {
       setLogContent(`读取日志失败：${String(cause)}`)
     } finally {
@@ -444,7 +551,7 @@ export default function ScheduledTasksDialog(): React.JSX.Element | null {
                   : mode === 'edit'
                     ? 'Claude 任务默认使用只读/计划模式'
                     : mode === 'logs'
-                      ? logsTask?.name ?? ''
+                      ? `${logsTask?.name ?? ''}${activeRun ? ' · 运行中，每 2 秒刷新' : ''}`
                       : '定时任务近 7 天的 token 与估算费用'}
               </p>
             </div>
@@ -500,6 +607,12 @@ export default function ScheduledTasksDialog(): React.JSX.Element | null {
                         <span>{projectName(task.projectPath)}</span>
                         <span>·</span>
                         <span>下次：{formatTime(task.nextRun)}</span>
+                        {task.autoApprove && (
+                          <>
+                            <span>·</span>
+                            <span title="自动同意权限请求并自动回答提问">无人值守</span>
+                          </>
+                        )}
                         {task.trigger && (
                           <>
                             <span>·</span>
@@ -562,6 +675,11 @@ export default function ScheduledTasksDialog(): React.JSX.Element | null {
                       {Boolean(task.skippedTriggerCount) && (
                         <button className="icon-button" title={`补跑暂停期间跳过的 ${task.skippedTriggerCount} 次触发`} aria-label="补跑跳过的触发" onClick={() => void replayTask(task)}>
                           <RotateCcw size={14} />
+                        </button>
+                      )}
+                      {task.retry && !task.running && (
+                        <button className="icon-button" title="立即重试（清除排队重试并续接原会话）" aria-label="立即重试" onClick={() => void retryTask(task)}>
+                          <RefreshCw size={14} />
                         </button>
                       )}
                       {task.running ? (
@@ -668,6 +786,38 @@ export default function ScheduledTasksDialog(): React.JSX.Element | null {
                       <input value={form.maxBudgetUsd} inputMode="decimal" onChange={(event) => setForm({ ...form, maxBudgetUsd: event.target.value })} placeholder="例如 1.5" />
                     </label>
                   </div>
+                  {form.permissionMode === 'bypassPermissions' && (
+                    <p className="dialog-hint" style={{ color: 'var(--danger)' }}>
+                      bypassPermissions 会跳过所有权限检查，仅建议在隔离环境使用；公司策略可能禁用。
+                    </p>
+                  )}
+                  <label className="settings-check">
+                    <input
+                      type="checkbox"
+                      checked={form.autoApprove}
+                      onChange={(event) => setForm({ ...form, autoApprove: event.target.checked })}
+                    />
+                    <span>
+                      <strong>无人值守</strong>
+                      <small>自动同意权限请求，并自动回答任务的提问；运行时不再等待人工确认。</small>
+                    </span>
+                  </label>
+                  {form.autoApprove && (
+                    <>
+                      <label className="settings-field">
+                        <span>连续自动回答上限</span>
+                        <input
+                          value={form.autoAnswerLimit}
+                          inputMode="numeric"
+                          onChange={(event) => setForm({ ...form, autoAnswerLimit: event.target.value })}
+                          placeholder="1–20"
+                        />
+                      </label>
+                      <p className="dialog-hint">
+                        开启后该任务运行期间的所有工具操作都会自动放行，请只在可信项目中使用。
+                      </p>
+                    </>
+                  )}
                   {form.sessionMode === 'existing' && (
                     <label className="settings-field">
                       <span>追加到会话</span>
@@ -773,6 +923,24 @@ export default function ScheduledTasksDialog(): React.JSX.Element | null {
 
               <div className="scheduled-form-grid">
                 <label className="settings-field">
+                  <span>单轮超时（分钟）</span>
+                  <input value={form.timeoutMinutes} inputMode="numeric" onChange={(event) => setForm({ ...form, timeoutMinutes: event.target.value })} placeholder="5–180" />
+                </label>
+                <label className="settings-field">
+                  <span>重试间隔（分钟）</span>
+                  <input value={form.retryMinutes} inputMode="numeric" onChange={(event) => setForm({ ...form, retryMinutes: event.target.value })} placeholder="1–60" />
+                </label>
+                <label className="settings-field">
+                  <span>最多重试次数</span>
+                  <input value={form.maxRetries} inputMode="numeric" onChange={(event) => setForm({ ...form, maxRetries: event.target.value })} placeholder="0–10" />
+                </label>
+              </div>
+              <p className="dialog-hint">
+                超时或失败后按间隔自动重试；重试会续接原会话，次数用完后回到正常定时。
+              </p>
+
+              <div className="scheduled-form-grid">
+                <label className="settings-field">
                   <span>附加触发</span>
                   <select
                     value={form.triggerKind}
@@ -841,7 +1009,14 @@ export default function ScheduledTasksDialog(): React.JSX.Element | null {
           {mode === 'logs' && (
             <div className="scheduled-logs">
               <div className="scheduled-log-list">
-                {runs.length === 0 && <div className="list-empty">还没有运行记录</div>}
+                {activeRun && (
+                  <button className="scheduled-log-run" onClick={() => logsTask && void showActiveRun(logsTask)}>
+                    <span className="scheduled-status running">运行中</span>
+                    <span>{formatTime(activeRun.startedAt)}</span>
+                    <span>{Math.max(0, Math.round((Date.now() - activeRun.startedAt) / 1000))}s</span>
+                  </button>
+                )}
+                {runs.length === 0 && !activeRun && <div className="list-empty">还没有运行记录</div>}
                 {runs.map((run) => (
                   <button key={run.id} className="scheduled-log-run" onClick={() => logsTask && void showRun(logsTask, run)}>
                     <span className={`scheduled-status ${run.status}`}>{statusLabel(run)}</span>

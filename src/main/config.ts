@@ -9,6 +9,7 @@ import {
   type TerminalPermissionMode
 } from '@shared/types'
 import type { SessionMeta } from './parser'
+import { normalizeClaudeEnv } from '@shared/env'
 
 export interface CachedMeta {
   mtimeMs: number
@@ -35,7 +36,8 @@ const PERMISSION_MODES: TerminalPermissionMode[] = [
   'auto',
   'acceptEdits',
   'plan',
-  'dontAsk'
+  'dontAsk',
+  'bypassPermissions'
 ]
 const SESSION_CLICK_ACTIONS: SessionClickAction[] = ['continue', 'record']
 
@@ -112,7 +114,8 @@ function normalizeSettings(raw: Partial<AppSettings> | undefined): AppSettings {
     localApiEnabled:
       typeof settings.localApiEnabled === 'boolean'
         ? settings.localApiEnabled
-        : DEFAULT_APP_SETTINGS.localApiEnabled
+        : DEFAULT_APP_SETTINGS.localApiEnabled,
+    claudeEnv: normalizeClaudeEnv(settings.claudeEnv)
   }
 }
 

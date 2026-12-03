@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/types'
-import { filterSessions, formatRelativeTime } from '../src/renderer/src/lib/sessionView'
+import { filterSessions, formatRelativeTime, rangeSelection } from '../src/renderer/src/lib/sessionView'
 
 function session(
   key: string,
@@ -100,6 +100,31 @@ describe('filterSessions', () => {
     expect(
       filterSessions(rows, { type: 'history' }).map((row) => row.key)
     ).toEqual(['h2', 'h1'])
+  })
+})
+
+describe('rangeSelection', () => {
+  const keys = ['a', 'b', 'c', 'd', 'e']
+
+  it('selects the inclusive range forward from the anchor', () => {
+    expect(rangeSelection(keys, 'b', 'd')).toEqual(['b', 'c', 'd'])
+  })
+
+  it('selects the inclusive range backward from the anchor', () => {
+    expect(rangeSelection(keys, 'd', 'b')).toEqual(['b', 'c', 'd'])
+  })
+
+  it('falls back to the target when the anchor is missing', () => {
+    expect(rangeSelection(keys, null, 'c')).toEqual(['c'])
+    expect(rangeSelection(keys, 'zz', 'c')).toEqual(['c'])
+  })
+
+  it('returns a single target when anchor and target are the same', () => {
+    expect(rangeSelection(keys, 'c', 'c')).toEqual(['c'])
+  })
+
+  it('deduplicates repeated keys in the source list', () => {
+    expect(rangeSelection(['a', 'b', 'b', 'c'], 'a', 'c')).toEqual(['a', 'b', 'c'])
   })
 })
 

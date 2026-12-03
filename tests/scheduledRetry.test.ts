@@ -54,11 +54,10 @@ const FAIL_ONCE_COMMAND =
   'node -e "const fs=require(\'fs\');const p=\'retry-marker.txt\';if(fs.existsSync(p)){process.exit(0)}fs.writeFileSync(p,\'1\');process.exit(1)"'
 
 describe('retry helpers', () => {
-  it('grows the delay exponentially and caps it', () => {
-    expect(retryDelayMs(1, 300_000, 3_600_000)).toBe(300_000)
-    expect(retryDelayMs(2, 300_000, 3_600_000)).toBe(600_000)
-    expect(retryDelayMs(3, 300_000, 3_600_000)).toBe(1_200_000)
-    expect(retryDelayMs(8, 300_000, 3_600_000)).toBe(3_600_000)
+  it('uses a fixed retry delay in minutes', () => {
+    expect(retryDelayMs(1)).toBe(60_000)
+    expect(retryDelayMs(5)).toBe(300_000)
+    expect(retryDelayMs(7.9)).toBe(420_000)
   })
 
   it('only retries enabled failed or timed-out runs below the limit', () => {

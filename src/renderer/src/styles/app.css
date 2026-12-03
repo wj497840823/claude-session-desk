@@ -447,6 +447,7 @@
   border-left: 1px solid var(--border);
 }
 .embedded-sessions {
+  position: relative;
   min-width: 0;
   margin-top: 8px;
   padding: 0 6px 0 2px;
@@ -672,6 +673,7 @@
 }
 
 .session-column {
+  position: relative;
   flex: 0 0 var(--session-width, 340px);
   width: var(--session-width, 340px);
   min-width: 0;
@@ -717,6 +719,41 @@
 .session-row.active {
   background: var(--accent-soft);
   border-left-color: var(--accent);
+}
+.session-row.selected {
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+}
+.session-row.selected:hover {
+  background: color-mix(in srgb, var(--accent) 17%, transparent);
+}
+.session-row.active.selected {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.has-selection .session-list {
+  padding-bottom: 38px;
+}
+.selection-toolbar {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+  font-size: 11.5px;
+}
+.selection-toolbar .selection-count {
+  color: var(--text);
+  font-weight: 600;
+}
+.selection-toolbar .text-button.danger {
+  margin-left: auto;
 }
 .session-main {
   flex: 1;
@@ -1546,6 +1583,9 @@
 }
 .scheduled-status.cancelled {
   color: var(--warning);
+}
+.scheduled-status.running {
+  color: var(--accent);
 }
 .scheduled-retry {
   color: var(--warning);

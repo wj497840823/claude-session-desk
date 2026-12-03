@@ -9,7 +9,8 @@ const MODE_OPTIONS: Array<{ value: TerminalPermissionMode; label: string }> = [
   { value: 'auto', label: 'auto — 自动判断' },
   { value: 'acceptEdits', label: 'acceptEdits — 自动接受编辑' },
   { value: 'plan', label: 'plan — 计划模式' },
-  { value: 'dontAsk', label: 'dontAsk — 不询问' }
+  { value: 'dontAsk', label: 'dontAsk — 不询问' },
+  { value: 'bypassPermissions', label: 'bypassPermissions — 跳过全部权限检查（危险）' }
 ]
 
 export default function TerminalStartDialog(): React.JSX.Element | null {
@@ -91,6 +92,11 @@ export default function TerminalStartDialog(): React.JSX.Element | null {
         <p className="dialog-hint">
           运行中可在 Claude 终端内用 Shift+Tab 切换权限模式；具体工具授权由 Claude 原生提示处理。
         </p>
+        {mode === 'bypassPermissions' && (
+          <p className="dialog-hint" style={{ color: 'var(--danger)' }}>
+            bypassPermissions 会跳过所有权限检查，仅建议在隔离环境使用；公司策略可能禁用。
+          </p>
+        )}
 
         <div className="dialog-actions">
           <button className="btn" onClick={closeDialog}>

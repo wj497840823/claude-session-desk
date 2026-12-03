@@ -31,7 +31,7 @@ import { useStore, type TerminalSession } from '../store'
 import { registerTerminalStopper } from '../lib/terminalControllers'
 import ConfirmDialog from './ConfirmDialog'
 import { FileLink, FileReferenceMenu, openFileReference, type FileMenuTarget } from './FileLinks'
-import { registerTerminalFileLinks } from '../lib/terminalFileLinks'
+import { primaryButtonActivation, registerTerminalFileLinks } from '../lib/terminalFileLinks'
 import { addDraftFiles, emptyDraft, loadDraft, removeDraftFiles, saveDraft } from '../lib/attachmentDraft'
 import { checkFileReference } from '../lib/fileReferenceChecks'
 import { attachmentText } from '@shared/fileReferences'
@@ -57,7 +57,8 @@ const MODE_LABELS: Record<TerminalPermissionMode, string> = {
   auto: 'auto',
   acceptEdits: 'acceptEdits',
   plan: 'plan',
-  dontAsk: 'dontAsk'
+  dontAsk: 'dontAsk',
+  bypassPermissions: 'bypassPermissions'
 }
 
 type PendingAction = 'stop' | 'restart' | null
@@ -213,10 +214,10 @@ function TerminalTab({
       if (disposed) return
       setAttachments((previous) => [...new Map([...previous, ...items].map((item) => [item.path, item])).values()])
     }
-    const activateFile = (event: MouseEvent, text: string): void => {
+    const activateFile = primaryButtonActivation((event: MouseEvent, text: string): void => {
       event.preventDefault()
       void openFileReference(context, text, event.shiftKey ? 'reveal' : 'open')
-    }
+    })
     const hoverFile = (text: string | null): void => {
       hoveredFileRef.current = text
       container.title = text ? /^https?:\/\//i.test(text) ? `${text}\n单击在浏览器中打开` :

@@ -10,6 +10,7 @@ import {
   type TerminalPermissionMode
 } from '@shared/types'
 import { mergeClaudeMd } from '@shared/claudeMd'
+import { formatClaudeEnvText, parseClaudeEnvText } from '@shared/env'
 import { loadSnapshot } from '../lib/actions'
 import { useStore } from '../store'
 import { useDialog } from '../lib/useDialog'
@@ -30,7 +31,8 @@ const PERMISSION_OPTIONS: Array<{
   { value: 'auto', label: 'auto — 自动判断' },
   { value: 'acceptEdits', label: 'acceptEdits — 自动接受编辑' },
   { value: 'plan', label: 'plan — 计划模式' },
-  { value: 'dontAsk', label: 'dontAsk — 不询问' }
+  { value: 'dontAsk', label: 'dontAsk — 不询问' },
+  { value: 'bypassPermissions', label: 'bypassPermissions — 跳过全部权限检查（危险）' }
 ]
 
 const SESSION_CLICK_OPTIONS: Array<{
@@ -79,6 +81,7 @@ export default function SettingsDialog(): React.JSX.Element | null {
   const setSettingsOpen = useStore((state) => state.setSettingsOpen)
   const showToast = useStore((state) => state.showToast)
   const [draft, setDraft] = useState<AppSettings>(DEFAULT_APP_SETTINGS)
+  const [claudeEnvText, setClaudeEnvText] = useState('')
   const [saving, setSaving] = useState(false)
   const [localApi, setLocalApi] = useState<LocalApiInfo | null>(null)
   const refreshing = useStore((state) => state.refreshing)
@@ -108,7 +111,10 @@ export default function SettingsDialog(): React.JSX.Element | null {
   const claudeMdTemplateLoadId = useRef(0)
 
   useEffect(() => {
-    if (open) setDraft(useStore.getState().snapshot?.settings ?? DEFAULT_APP_SETTINGS)
+    if (!open) return
+    const settings = useStore.getState().snapshot?.settings ?? DEFAULT_APP_SETTINGS
+    setDraft(settings)
+    setClaudeEnvText(formatClaudeEnvText(settings.claudeEnv))
   }, [open])
 
   useEffect(() => {
@@ -537,6 +543,28 @@ export default function SettingsDialog(): React.JSX.Element | null {
             ))}
           </select>
         </label>
+        {draft.defaultPermissionMode === 'bypassPermissions' && (
+          <p className="dialog-hint" style={{ color: 'var(--danger)' }}>
+            bypassPermissions 会跳过所有权限检查，仅建议在隔离环境使用；公司策略可能禁用。
+          </p>
+        )}
+
+        <label className="settings-field">
+          <span>Claude 启动环境变量</span>
+          <textarea
+            value={claudeEnvText}
+            maxLength={8000}
+            rows={4}
+            placeholder={'CLAUDE_CODE_AUTO_MODE_SERVER=0\nCLAUDE_CODE_AUTO_MODE_MODEL=...'}
+            onChange={(event) => {
+              setClaudeEnvText(event.target.value)
+              update('claudeEnv', parseClaudeEnvText(event.target.value))
+            }}
+          />
+        </label>
+        <p className="dialog-hint">
+          每行一个 KEY=VALUE，仅对新启动的终端和定时任务生效；值以明文保存在本机配置中，请勿填写敏感令牌。
+        </p>
 
         <div className="settings-field">
           <span>Claude 数据目录</span>

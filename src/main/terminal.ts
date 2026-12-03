@@ -121,6 +121,7 @@ export class TerminalService {
   private hookRelay: HookRelayLike | null = null
   private approvalBroker: ApprovalBroker | null = null
   private scheduledSessionGuard: ((sessionId: string) => boolean) | null = null
+  private claudeEnv: Record<string, string> = {}
 
   getFileContext(sessionId: string): FileScope | undefined {
     return this.fileContexts.get(sessionId)
@@ -136,6 +137,10 @@ export class TerminalService {
 
   setScheduledSessionGuard(guard: ((sessionId: string) => boolean) | null): void {
     this.scheduledSessionGuard = guard
+  }
+
+  setClaudeEnv(env: Record<string, string>): void {
+    this.claudeEnv = { ...env }
   }
 
   hasSession(sessionId: string): boolean {
@@ -212,7 +217,7 @@ export class TerminalService {
         cols: options.cols,
         rows: options.rows,
         cwd,
-        env: terminalEnv(),
+        env: { ...terminalEnv(), ...this.claudeEnv },
         useConpty: true,
         // The system ConPTY can consume the synchronized-output probe and
         // forward a frame's end marker before its buffered screen writes.

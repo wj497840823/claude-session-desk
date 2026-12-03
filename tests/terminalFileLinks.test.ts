@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 import { expect, it, vi } from 'vitest'
 import type { ILink, ILinkProvider, Terminal } from '@xterm/xterm'
-import { registerTerminalFileLinks } from '../src/renderer/src/lib/terminalFileLinks'
+import { primaryButtonActivation, registerTerminalFileLinks } from '../src/renderer/src/lib/terminalFileLinks'
 
 function terminalFixture(values: string[], wrapped: boolean[] = []) {
   const lines = values.map((value, index) => {
@@ -36,6 +36,17 @@ it('only exposes verified links and activates the resolved full path', async () 
   const event = {} as MouseEvent
   links[0].activate(event, links[0].text)
   expect(activate).toHaveBeenCalledWith(event, 'C:\\项目\\报告 文件.pdf')
+})
+
+it('only activates terminal links with the primary mouse button', () => {
+  const activate = vi.fn()
+  const guarded = primaryButtonActivation(activate)
+  guarded({ button: 2 } as MouseEvent, 'C:/a.pdf')
+  guarded({ button: 1 } as MouseEvent, 'C:/a.pdf')
+  expect(activate).not.toHaveBeenCalled()
+  const left = { button: 0 } as MouseEvent
+  guarded(left, 'C:/a.pdf')
+  expect(activate).toHaveBeenCalledWith(left, 'C:/a.pdf')
 })
 
 it('does not link missing files or stale terminal content', async () => {

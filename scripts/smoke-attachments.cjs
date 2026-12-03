@@ -219,6 +219,18 @@ module.exports = async ({ win, dir, projectDir, sessionId, configDir, js, until,
     await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 })
     await until(() => opened.includes(terminalFile), 'terminal file opens on click')
     checks.push('Clicking a terminal path opens the correct file with CJK cell positioning')
+    const openedBeforeRightClick = opened.length
+    await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
+    await delay(100)
+    await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'right', clickCount: 1 })
+    await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'right', clickCount: 1 })
+    await until(() => js(`Boolean(document.querySelector('.file-reference-menu'))`), 'terminal file menu on right click')
+    await delay(150)
+    assert.equal(opened.length, openedBeforeRightClick, 'Right click must not open a terminal file link')
+    assert(await js(`Boolean(document.querySelector('.file-reference-menu'))`), 'Right-click file menu must stay open')
+    await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`)
+    await until(() => js(`!document.querySelector('.file-reference-menu')`), 'terminal file menu closed')
+    checks.push('Right-clicking a terminal path opens the file menu without opening the file')
     win.webContents.send('terminal:data', { ptyId, data: '\r\n"' + documentPath + '"\r\n' })
     await until(() => js(`Array.from(document.querySelectorAll('.terminal-tab-view.active .xterm-rows > div')).some(row => row.textContent.includes('"C:'))`), 'wrapped terminal path')
     const wrappedPoint = await js(`(() => { const row = Array.from(document.querySelectorAll('.terminal-tab-view.active .xterm-rows > div')).find(row => row.textContent.includes('"C:'));

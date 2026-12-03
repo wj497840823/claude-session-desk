@@ -64,6 +64,19 @@ function pad(value: number): string {
   return String(value).padStart(2, '0')
 }
 
+export function rangeSelection(
+  keys: readonly string[],
+  anchor: string | null,
+  target: string
+): string[] {
+  const targetIndex = keys.indexOf(target)
+  const anchorIndex = anchor === null ? -1 : keys.indexOf(anchor)
+  if (anchorIndex === -1 || targetIndex === -1) return [target]
+  const start = Math.min(anchorIndex, targetIndex)
+  const end = Math.max(anchorIndex, targetIndex)
+  return [...new Set(keys.slice(start, end + 1))]
+}
+
 export function formatRelativeTime(timestamp: number, now = Date.now()): string {
   const diff = now - timestamp
   if (diff < 60_000) return '刚刚'

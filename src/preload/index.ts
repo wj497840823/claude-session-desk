@@ -84,6 +84,9 @@ const api: ClaudeViewApi = {
   getLocalApiInfo: () => ipcRenderer.invoke(IPC.localApiInfo),
   listScheduledTaskRuns: (id) => ipcRenderer.invoke(IPC.schedulesRuns, id),
   readScheduledTaskLog: (id, runId) => ipcRenderer.invoke(IPC.schedulesLog, id, runId),
+  activeScheduledTaskRun: (id) => ipcRenderer.invoke(IPC.schedulesActiveRun, id),
+  readActiveScheduledTaskLog: (id) => ipcRenderer.invoke(IPC.schedulesActiveLog, id),
+  retryScheduledTask: (id) => ipcRenderer.invoke(IPC.schedulesRetryNow, id),
   onSchedulesChanged: (callback) => {
     const listener = (): void => callback()
     ipcRenderer.on(IPC.schedulesChanged, listener)

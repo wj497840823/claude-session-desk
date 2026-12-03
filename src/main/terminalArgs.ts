@@ -10,7 +10,8 @@ export const TERMINAL_MODES: TerminalPermissionMode[] = [
   'auto',
   'acceptEdits',
   'plan',
-  'dontAsk'
+  'dontAsk',
+  'bypassPermissions'
 ]
 
 export function isTerminalPermissionMode(

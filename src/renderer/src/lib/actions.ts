@@ -216,7 +216,7 @@ export async function deleteHistorySessions(
       if (state.selectedKey && sessionKeys.includes(state.selectedKey)) {
         state.selectSession(null)
       }
-      state.clearHistorySelection()
+      state.clearSelection()
       await loadSnapshot()
       state.showToast({
         kind: 'success',

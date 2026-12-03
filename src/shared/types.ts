@@ -7,6 +7,7 @@ export type TerminalPermissionMode =
   | 'acceptEdits'
   | 'plan'
   | 'dontAsk'
+  | 'bypassPermissions'
 export type AppTheme = 'system' | 'light' | 'dark'
 export type SessionClickAction = 'continue' | 'record'
 
@@ -78,6 +79,8 @@ export interface AppSettings {
   terminalFontSize: number
   sessionClickAction: SessionClickAction
   localApiEnabled: boolean
+  /** Extra environment variables for newly launched Claude terminals and tasks. */
+  claudeEnv: Record<string, string>
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -90,7 +93,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   defaultPermissionMode: 'follow',
   terminalFontSize: 13,
   sessionClickAction: 'continue',
-  localApiEnabled: false
+  localApiEnabled: false,
+  claudeEnv: {}
 }
 
 export interface TerminalStartOptions {
@@ -245,6 +249,11 @@ export interface ScheduledTaskRun {
   usage?: TokenUsage
 }
 
+export interface ScheduledTaskActiveRun {
+  id: string
+  startedAt: number
+}
+
 export interface ScheduledTask {
   id: string
   name: string
@@ -256,6 +265,16 @@ export interface ScheduledTask {
   permissionMode?: TerminalPermissionMode
   model?: string
   maxBudgetUsd?: number
+  /** 单轮超时（分钟），默认 60。 */
+  timeoutMinutes?: number
+  /** 自动重试间隔（分钟），默认 5。 */
+  retryMinutes?: number
+  /** 最多自动重试次数，默认 2（加上初次运行共最多 3 次）。 */
+  maxRetries?: number
+  /** 无人值守：自动同意权限请求并自动回答任务提问。 */
+  autoApprove?: boolean
+  /** 连续自动回答上限，仅在 autoApprove 为真时有效。 */
+  autoAnswerLimit?: number
   sessionMode?: 'new' | 'resume' | 'existing'
   resumeSessionId?: string
   schedule: ScheduleSpec
@@ -622,6 +641,9 @@ export interface ClaudeViewApi {
   getLocalApiInfo(): Promise<LocalApiInfo>
   listScheduledTaskRuns(id: string): Promise<ScheduledTaskRun[]>
   readScheduledTaskLog(id: string, runId: string): Promise<ScheduledTaskLog>
+  activeScheduledTaskRun(id: string): Promise<ScheduledTaskActiveRun | null>
+  readActiveScheduledTaskLog(id: string): Promise<string>
+  retryScheduledTask(id: string): Promise<ActionResult>
   onSchedulesChanged(callback: () => void): () => void
   readClaudeMd(
     scope: ClaudeMdScope,

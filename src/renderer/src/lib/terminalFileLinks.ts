@@ -2,6 +2,15 @@ import type { Terminal, ILink, IDisposable } from '@xterm/xterm'
 import { findFileReferences } from '@shared/fileReferences'
 import type { ActionResult } from '@shared/types'
 
+export function primaryButtonActivation(
+  activate: (event: MouseEvent, text: string) => void
+): (event: MouseEvent, text: string) => void {
+  return (event, text) => {
+    if (event.button !== 0) return
+    activate(event, text)
+  }
+}
+
 export function registerTerminalFileLinks(
   terminal: Terminal,
   activate: (event: MouseEvent, text: string) => void,

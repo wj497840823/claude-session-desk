@@ -134,6 +134,12 @@ export function registerIpc(
     requireSchedules().runs(requireString(id, 'taskId')))
   ipcMain.handle(IPC.schedulesLog, (_event, id: unknown, runId: unknown) =>
     requireSchedules().readLog(requireString(id, 'taskId'), requireString(runId, 'runId')))
+  ipcMain.handle(IPC.schedulesActiveRun, (_event, id: unknown) =>
+    requireSchedules().activeRun(requireString(id, 'taskId')))
+  ipcMain.handle(IPC.schedulesActiveLog, (_event, id: unknown) =>
+    requireSchedules().readActiveLog(requireString(id, 'taskId')))
+  ipcMain.handle(IPC.schedulesRetryNow, (_event, id: unknown) =>
+    requireSchedules().retryNow(requireString(id, 'taskId')))
   ipcMain.handle(IPC.approvalsList, () => approvals?.list() ?? [])
   ipcMain.handle(IPC.inboxList, () => {
     if (approvals && scheduledTasks) return buildInbox(approvals, scheduledTasks)

@@ -8,7 +8,7 @@ import {
   openSessionConversation,
   toggleFavorite
 } from '../lib/actions'
-import { filterSessions, formatRelativeTime } from '../lib/sessionView'
+import { filterSessions, formatRelativeTime, rangeSelection } from '../lib/sessionView'
 import type { View } from '../lib/sessionView'
 import { useStore } from '../store'
 import ConfirmDialog from './ConfirmDialog'
@@ -61,11 +61,11 @@ export default function SessionList({ embedded = false, listView }: SessionListP
   const sessionClickAction = useStore(
     (state) => state.snapshot?.settings.sessionClickAction ?? 'continue'
   )
-  const selectedHistory = useStore((state) => state.selectedHistory)
-  const toggleHistorySelection = useStore(
-    (state) => state.toggleHistorySelection
+  const selectionKeys = useStore((state) => state.selectionKeys)
+  const toggleSelection = useStore(
+    (state) => state.toggleSelection
   )
-  const setHistorySelection = useStore((state) => state.setHistorySelection)
+  const setSelection = useStore((state) => state.setSelection)
   const [pendingDelete, setPendingDelete] = useState<string[] | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [visibleCount, setVisibleCount] = useState(20)
@@ -73,6 +73,7 @@ export default function SessionList({ embedded = false, listView }: SessionListP
   const menuRef = useRef<HTMLDivElement>(null)
   const selectAllRef = useRef<HTMLInputElement>(null)
   const activeRowRef = useRef<HTMLDivElement>(null)
+  const anchorKeyRef = useRef<string | null>(null)
 
   const sessions = snapshot ? filterSessions(snapshot.sessions, view, new Set(archived)) : []
   const shownCount = embedded
@@ -89,17 +90,20 @@ export default function SessionList({ embedded = false, listView }: SessionListP
     view.type === 'history'
   const isHistoryView =
     view.type === 'history' || view.type === 'history-project'
-  const selectable = sessions.filter((s) => s.source === 'history')
-  const selection = selectedHistory
+  const selectable = sessions.filter(
+    (s) => s.source === (isHistoryView ? 'history' : 'transcript')
+  )
+  const selection = selectionKeys
   const visibleKeys = new Set(selectable.map((session) => session.key))
   const selectedVisible = selection.filter((key) => visibleKeys.has(key))
-  const setSelection = setHistorySelection
+  const selectedSet = new Set(selectedVisible)
   const clearSelection = (): void => setSelection([])
   const allSelected =
     selectable.length > 0 && selectedVisible.length === selectable.length
   const someSelected = selectedVisible.length > 0 && !allSelected
+  const showSelectionToolbar = !isHistoryView && selectedVisible.length > 0
   const selectedPrompts = sessions
-    .filter((session) => selectedHistory.includes(session.key))
+    .filter((session) => selectionKeys.includes(session.key))
     .reduce((sum, session) => sum + session.promptCount, 0)
 
   useEffect(() => {
@@ -107,6 +111,14 @@ export default function SessionList({ embedded = false, listView }: SessionListP
       selectAllRef.current.indeterminate = someSelected
     }
   }, [someSelected])
+  useEffect(() => {
+    if (selectedVisible.length === 0) return undefined
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setSelection([])
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [selectedVisible.length, setSelection])
   useEffect(() => {
     const row = activeRowRef.current
     if (!row) return
@@ -140,7 +152,7 @@ export default function SessionList({ embedded = false, listView }: SessionListP
     return () => { observer.disconnect(); cancelAnimationFrame(frame) }
   }, [selectedKey, view.type, 'projectKey' in view ? view.projectKey : null])
   useEffect(() => { setContextMenu(null) }, [currentView, selectedKey])
-  useEffect(() => { setVisibleCount(20) }, [view.type, 'projectKey' in view ? view.projectKey : null])
+  useEffect(() => { setVisibleCount(20); anchorKeyRef.current = null }, [view.type, 'projectKey' in view ? view.projectKey : null])
   useEffect(() => {
     if (!contextMenu) return undefined
     const close = (event: PointerEvent): void => {
@@ -187,8 +199,43 @@ export default function SessionList({ embedded = false, listView }: SessionListP
     selectSession(session.key)
   }
 
+  const handleRowClick = (
+    event: React.MouseEvent<HTMLDivElement>,
+    session: SessionSummary
+  ): void => {
+    const modifier = event.shiftKey || event.ctrlKey || event.metaKey
+    if (modifier && !visibleKeys.has(session.key)) {
+      clearSelection()
+      handleSelect(session)
+      return
+    }
+    if (event.shiftKey) {
+      event.preventDefault()
+      const anchor = anchorKeyRef.current
+      if (anchor) {
+        setSelection(rangeSelection(selectable.map((item) => item.key), anchor, session.key))
+      } else {
+        toggleSelection(session.key)
+        anchorKeyRef.current = session.key
+      }
+      return
+    }
+    if (event.ctrlKey || event.metaKey) {
+      event.preventDefault()
+      toggleSelection(session.key)
+      anchorKeyRef.current = session.key
+      return
+    }
+    clearSelection()
+    anchorKeyRef.current = session.key
+    handleSelect(session)
+  }
+
   return (
-    <section className={embedded ? 'embedded-sessions' : 'session-column'} aria-label={view.type === 'project' ? `${title} · 会话` : title}>
+    <section
+      className={`${embedded ? 'embedded-sessions' : 'session-column'}${showSelectionToolbar ? ' has-selection' : ''}`}
+      aria-label={view.type === 'project' ? `${title} · 会话` : title}
+    >
       {!(embedded && (view.type === 'all' || view.type === 'favorites')) && (
       <div className={embedded ? 'embedded-session-head' : 'column-head'}>
         {!embedded && <span>{title}</span>}
@@ -267,10 +314,10 @@ export default function SessionList({ embedded = false, listView }: SessionListP
             key={session.key}
             ref={selectedKey === session.key ? activeRowRef : undefined}
             data-session-key={session.key}
-            className={`session-row ${selectedKey === session.key ? 'active' : ''}`}
+            className={`session-row ${selectedKey === session.key ? 'active' : ''} ${selectedSet.has(session.key) ? 'selected' : ''}`}
             role="button"
             tabIndex={0}
-            onClick={() => handleSelect(session)}
+            onClick={(event) => handleRowClick(event, session)}
             onContextMenu={(event) => {
               if (session.source !== 'transcript') return
               event.preventDefault()
@@ -282,6 +329,8 @@ export default function SessionList({ embedded = false, listView }: SessionListP
               if (event.target !== event.currentTarget) return
               if (event.key === 'Enter' || event.key === ' ') {
                 event.preventDefault()
+                clearSelection()
+                anchorKeyRef.current = session.key
                 handleSelect(session)
               }
             }}
@@ -298,7 +347,7 @@ export default function SessionList({ embedded = false, listView }: SessionListP
                 checked={selection.includes(session.key)}
                 disabled={deleting}
                 onClick={(event) => event.stopPropagation()}
-                onChange={() => toggleHistorySelection(session.key)}
+                onChange={() => toggleSelection(session.key)}
                 aria-label="选择历史会话"
               />
             )}
@@ -381,6 +430,21 @@ export default function SessionList({ embedded = false, listView }: SessionListP
           </button>
         )}
       </div>
+      {showSelectionToolbar && (
+        <div className="selection-toolbar" role="toolbar" aria-label="批量操作">
+          <span className="selection-count">{selectedVisible.length} 已选</span>
+          <button className="text-button" disabled={deleting} onClick={clearSelection}>
+            取消选择
+          </button>
+          <button
+            className="text-button danger"
+            disabled={deleting}
+            onClick={() => setPendingDelete([...selectedVisible])}
+          >
+            {deleting ? '删除中…' : '删除选中'}
+          </button>
+        </div>
+      )}
       {contextMenu && createPortal(
         <div className="menu session-context-menu" role="menu" ref={menuRef}
           style={{ position: 'fixed', left: contextMenu.x, top: contextMenu.y, width: 190, zIndex: 45 }}>
@@ -424,6 +488,9 @@ export default function SessionList({ embedded = false, listView }: SessionListP
               将从 <code>~/.claude/history.jsonl</code> 中永久删除{' '}
               {pendingDelete.length} 个历史会话的 {selectedPrompts} 条提示记录。
               操作前会自动备份该文件，删除后无法通过应用恢复。
+            </p> : pendingDelete.length > 1 ? <p>
+              将删除 {pendingDelete.length} 个完整会话及其附属数据，并移入系统回收站。
+              对应的运行中对话会先结束并关闭标签。项目文件夹和历史提示记录保留。
             </p> : <p>
               将删除该完整会话及其附属数据，并移入系统回收站。
               对应的运行中对话会先结束并关闭标签。项目文件夹和历史提示记录保留。

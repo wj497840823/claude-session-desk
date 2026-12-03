@@ -342,6 +342,8 @@ async function applySettings(settings: AppSettings): Promise<void> {
   desktopNotifications = settings.desktopNotifications
   localApiEnabled = settings.localApiEnabled
   nativeTheme.themeSource = settings.theme
+  terminal.setClaudeEnv(settings.claudeEnv)
+  scheduledTasks.setClaudeEnv(settings.claudeEnv)
   if (minimizeToTray) createTray()
   else destroyTray()
   await syncLocalApi()
@@ -431,6 +433,8 @@ if (!gotSingleInstanceLock) {
     desktopNotifications = settings.desktopNotifications
     localApiEnabled = settings.localApiEnabled
     nativeTheme.themeSource = settings.theme
+    terminal.setClaudeEnv(settings.claudeEnv)
+    scheduledTasks.setClaudeEnv(settings.claudeEnv)
     registerIpc(
       services,
       terminal,
